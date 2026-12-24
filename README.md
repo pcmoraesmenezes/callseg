@@ -1,117 +1,118 @@
-# Callseg: setor e subgrupo de cada chamada de call center
+# callseg
 
-Dada a transcrição completa de uma chamada, o serviço devolve:
+[Português](README.pt-BR.md)
 
-1. o **setor** (`automotive`, `home_service` ou `medicare`), por um classificador supervisionado;
-2. o **subgrupo** dentro desse setor (por exemplo, "Pet: creche, reservas e conta"), descoberto sem rótulo por agrupamento.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/header-dark.png">
+  <img src="docs/images/header-light.png" alt="Calls classified wrong out of 2,027 in the test set: DistilBERT 68, frozen MiniLM 47, calibrated linear SVM 16" width="846">
+</picture>
 
-Ao redor do modelo há uma API, uma página de demonstração, um banco em camadas, painéis de BI, rastreio de experimentos e um pipeline de retreino com portão de promoção. Os números de desempenho estão em [`docs/reports/MODEL_CARD.md`](docs/reports/MODEL_CARD.md).
+Give it the transcript of a call center conversation and it answers with:
 
-![Plataforma](docs/architecture/plataforma.png)
+1. the **sector** (`automotive`, `home_service` or `medicare`), from a supervised classifier;
+2. the **subgroup** inside that sector (for example, "Pets: day care, boarding and billing"), found without labels by clustering.
 
-## Projeto no ar
+Around the model there is everything it takes to keep one running: an API, a demo page, a layered database, BI dashboards, experiment tracking, and a retraining pipeline that only promotes a new model when it beats the current one.
 
-| O quê | Endereço |
-|---|---|
-| Página de demonstração (cole uma transcrição ou arraste o JSON da chamada) | https://callseg.waynefoundations.com/demo/ |
-| Documentação interativa da API | https://callseg.waynefoundations.com/docs |
-| Painéis de BI (Metabase): hub | https://bi.waynefoundations.com/ |
-| Painel de dados | https://bi.waynefoundations.com/dados |
-| Painel de modelos e subgrupos | https://bi.waynefoundations.com/modelos |
-| Painel de operação | https://bi.waynefoundations.com/operacao |
-| MLflow (experimentos e modelo registrado), com senha | https://mlflow.waynefoundations.com/ |
-| Airflow (retreino e deriva), com senha | https://mlflow.waynefoundations.com/airflow/ |
-| Código | https://github.com/pcmoraesmenezes/callseg |
+**[Try the demo](https://callseg.waynefoundations.com/demo/)**: paste a transcript or drop the JSON of a call.
 
-O MLflow e o Airflow ficam atrás de senha porque quem entra pode apagar execuções e modelos; a senha é passada a quem pedir. Os endereços são de uma instalação pessoal e podem sair do ar.
+## Results
 
-## Começar
+The test set has 2,027 calls that were never used to choose anything.
 
-Requisitos: Docker e [uv](https://docs.astral.sh/uv/). O dataset (`data/<setor>/*.json`) não vem no repositório.
+| Model | Macro F1 | Wrong calls |
+|---|---|---|
+| Best of the random search | 99.31% | 14 |
+| **Calibrated linear SVM (in production)** | **99.21%** | **16** |
+| Logistic regression | 99.15% | 17 |
+| Vote of four models | 99.15% | 17 |
+| Frozen MiniLM and logistic regression | 97.66% | 47 |
+| Fine-tuned DistilBERT (1 epoch, 128 tokens, CPU) | 96.43% | 68 |
 
-```bash
-cp .env.example .env            # troque as senhas
-make install                    # ambiente Python com uv
-make test                       # testes, sem dataset
-make up                         # banco, migrações e API em http://127.0.0.1:8010
-make ingest train promote       # dados -> modelo (com o dataset em data/)
+The top models are tied (McNemar test), so the simplest and fastest one won. The two language models ran on a small CPU budget, so their numbers are not a ceiling for that family.
+
+When the model is unsure, it says so: the `low_confidence` flag marks 3.7% of the calls and catches 12 of the 16 mistakes. The subgroups have no human labels to be checked against, so they are measured by stability and are a useful partition, not a truth. The [model card](docs/reports/MODEL_CARD.md) has the full picture.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    B[Demo page] --> A[FastAPI]
+    A -->|summary and hash| O[(ops)]
+    F[Transcripts] --> BR[(bronze)] --> S[(silver)] --> G[(gold)]
+    S --> T[train] --> P{gate} -->|better than current| M[Model]
+    M --> A
+    O --> D[Drift check]
+    G --> BI[Metabase]
+    O --> BI
+    T --> ML[MLflow]
 ```
 
-- Página de demonstração: `http://127.0.0.1:8010/demo/`
-- Documentação interativa da API: `http://127.0.0.1:8010/docs`
-- Todos os comandos: `make help`
+One PostgreSQL holds every layer, and one modular application serves and trains. Kubernetes and microservices were [considered and left out](docs/adr/0015-kubernetes-nao-adotado.md).
 
-## Onde encontrar cada coisa
-
-| Quero... | Vá para |
+| Live service | Address |
 |---|---|
-| entender a modelagem e os testes feitos | [`notebooks/experimentacao.ipynb`](notebooks/experimentacao.ipynb) |
-| ver o desempenho, limitações e riscos | [`docs/reports/`](docs/reports/) (model card e pré-mortem) |
-| entender por que cada escolha foi feita | [`docs/adr/`](docs/adr/) |
-| ver a arquitetura e os diagramas | [`docs/architecture/`](docs/architecture/) |
-| operar: retreinar, monitorar, implantar | [`docs/guides/operacao.md`](docs/guides/operacao.md) e [`deploy/README.md`](deploy/README.md) |
-| saber o que cada arquivo de infraestrutura faz | [`docs/guides/infraestrutura.md`](docs/guides/infraestrutura.md) |
-| entender o CI e as Actions | [`docs/guides/ci-cd.md`](docs/guides/ci-cd.md) |
-| mexer no código | [`docs/guides/desenvolvimento.md`](docs/guides/desenvolvimento.md) |
+| Demo page | https://callseg.waynefoundations.com/demo/ |
+| Interactive API documentation | https://callseg.waynefoundations.com/docs |
+| BI dashboards (Metabase): [data](https://bi.waynefoundations.com/dados), [models](https://bi.waynefoundations.com/modelos), [operation](https://bi.waynefoundations.com/operacao) | https://bi.waynefoundations.com/ |
+| MLflow and Airflow, behind a password | https://mlflow.waynefoundations.com/ |
 
-## API
+This is a personal installation and may be offline at times. MLflow and Airflow ask for a password because anyone inside could delete runs and models.
 
-`POST /segment` recebe o JSON da chamada; só o campo `text` é lido, então o arquivo do dataset pode ser enviado inteiro.
+## Running it
+
+You need Docker and [uv](https://docs.astral.sh/uv/). The dataset belongs to a third party and is not in the repository, but the tests use a synthetic model and run without it.
+
+```bash
+cp .env.example .env            # change the passwords
+make install                    # Python environment
+make test                       # 52 tests, no dataset needed
+make up                         # database, migrations and API at http://127.0.0.1:8010
+make ingest train promote       # data to model, with the dataset in data/<sector>/*.json
+```
+
+`make help` lists every command.
 
 ```bash
 curl -s "localhost:8010/segment?explain=true" -H 'Content-Type: application/json' \
   -d '{"text": "Thank you for calling. I need to book my dog for boarding next weekend..."}'
 ```
 
-| Rota | Para que serve |
+| Route | What it does |
 |---|---|
-| `POST /segment` | uma chamada: setor, subgrupo, confiança, evidência (`?explain=true`) |
-| `POST /segment/batch` | até 50 chamadas, resposta na mesma ordem |
-| `GET /subgroups` | catálogo dos subgrupos de cada setor |
-| `GET /recent` | últimas segmentações (só metadados) |
-| `GET /health` | versão do modelo vigente e do candidato em sombra |
-| `GET /metrics` | métricas Prometheus |
+| `POST /segment` | One call: sector, subgroup, confidence and, with `?explain=true`, the terms behind the decision |
+| `POST /segment/batch` | Up to 50 calls, answered in the same order |
+| `GET /subgroups` | The subgroups of each sector |
+| `GET /recent` | Last answers, metadata only |
+| `GET /health` | Version of the current model and of the candidate in shadow mode |
+| `GET /metrics` | Prometheus metrics |
 
-Campos que merecem atenção na resposta: `low_confidence` (probabilidade do setor abaixo do limiar), `subgroup.ambiguous` (atribuição frágil, margem pequena para o segundo grupo), `evidence` (termos que sustentam a decisão) e `warnings` (`transcricao_curta` com menos de 100 palavras). O texto da chamada nunca é gravado nem registrado em log: só o hash.
-
-## Ciclo de vida do modelo
+## Life of a model
 
 ```
-make ingest      arquivos -> bronze -> prata -> versão do conjunto de dados
-make train       treina o candidato com as chamadas de desenvolvimento
-make promote     compara com o vigente no teste; promove se o portão deixar
-make score       pontua a prata com o modelo vigente (alimenta os painéis)
-make drift       compara a janela recente da API com a referência do modelo
+make ingest      files -> bronze -> silver -> dataset version
+make train       trains a candidate on the development calls
+make promote     compares it with the current model and promotes it if it passes the gate
+make score       scores the silver layer, which feeds the dashboards
+make drift       compares recent API traffic with the reference saved with the model
 ```
 
-O Airflow (`make airflow-up`) agenda as mesmas etapas: retreino semanal e checagem de deriva a cada 15 minutos. Detalhes em [`docs/guides/operacao.md`](docs/guides/operacao.md) e no [ADR 0014](docs/adr/0014-promocao-de-modelos-e-modo-sombra.md).
+Airflow runs the same steps on a schedule: weekly retraining and a drift check every 15 minutes. A candidate can also run in shadow mode, answering in parallel without being shown.
 
-## Painéis, MLflow e Airflow
+## Where things are
 
-```bash
-make bi-up bi-provision       # Metabase: página inicial em http://127.0.0.1:3010 e três painéis (/dados, /modelos, /operacao)
-make mlflow-login mlflow-up   # MLflow atrás de senha em http://127.0.0.1:5010
-make mlflow-log               # registra a comparação de modelos e o modelo vigente
-make airflow-up               # Airflow em http://127.0.0.1:8080
-```
+| Folder | Content |
+|---|---|
+| `src/call_segmenter/` | The library: data, models, training, monitoring, database, pipelines and command line |
+| `backend/app/` | FastAPI: routes, service, schemas and settings |
+| `frontend/` | The demo page, in plain HTML, CSS and JavaScript |
+| `airflow/dags/` | Retraining and drift |
+| `notebooks/` | The experiments behind the choices |
+| `tests/` | Tests with a synthetic model |
+| `docs/` | Architecture, [15 decision records](docs/adr/), guides and reports |
 
-## Estrutura do repositório
+The documents inside `docs/` are in Portuguese.
 
-```
-src/call_segmenter/    biblioteca: dados, modelos, treino, monitoramento, banco, pipelines, CLI
-backend/app/           API FastAPI: rotas, serviço, esquemas, configuração
-frontend/              página de demonstração (HTML, CSS e JavaScript estáticos)
-airflow/dags/          DAGs de retreino e de deriva
-notebooks/             caderno de experimentação
-tests/                 testes (modelo sintético: o CI não precisa do dataset)
-tools/                 provisionamento do Metabase, diagramas, geração de documentos
-docker/                Dockerfiles e configuração do proxy
-deploy/                guia e sobreposição de produção
-docs/                  arquitetura, decisões (ADR), guias, relatórios, apresentação
-reports/               saídas do caderno: métricas, figuras, comparação de modelos
-data/  models/         fora do git: dataset e modelos treinados
-```
+## Privacy
 
-## Privacidade
-
-O dataset é de terceiros e não entra no git, na imagem nem no servidor público. A API grava só o resumo da predição e o hash do texto; o painel lê por um papel de banco que só enxerga agregados ([ADR 0004](docs/adr/0004-privacidade-e-acesso-aos-dados.md)).
+The transcript is never stored nor logged: the database keeps only a summary of the prediction and a hash of the text. The dashboards read through a database role that can only see aggregates.
